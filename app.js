@@ -22,7 +22,7 @@ function db() {
 }
 function ensure() {
   if (!schemaReady) schemaReady = db().query(
-    'CREATE TABLE IF NOT EXISTS files(' +
+    'CREATE TABLE IF NOT EXISTS file_share_files(' +
     'id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,' +
     'mime TEXT NOT NULL, size BIGINT NOT NULL, data BYTEA NOT NULL,' +
     'created_at TIMESTAMPTZ NOT NULL DEFAULT now(), downloads INT NOT NULL DEFAULT 0)');
@@ -113,7 +113,7 @@ async function upload(req, res, origin) {
   if (!f || typeof f === 'string') return json(res, 400, { error: '没有收到文件。' });
   if (!f.size) return json(res, 400, { error: '文件是空的。' });
   if (f.size > MAX_FILE) return json(res, 413, { error: '文件太大了，单个文件不能超过 10MB。' });
-  const used = await db().query('SELECT COALESCE(SUM(size),0)::bigint AS used FROM files');
+  const used = await db().query('SELECT COALESCE(SUM(size),0)::bigint AS used FROM file_share_files');
   if (Number(used.rows[0].used) + f.size > MAX_TOTAL)
     return json(res, 413, { error: '总容量 2GB 已用满，先删掉一些旧文件吧。' });
   const data = Buffer.from(await f.arrayBuffer());
@@ -121,7 +121,7 @@ async function upload(req, res, origin) {
     const c = makeCode();
     try {
       await db().query(
-        'INSERT INTO files(id,code,name,mime,size,data) VALUES($1,$2,$3,$4,$5,$6)',
+        'INSERT INTO file_share_files(id,code,name,mime,size,data) VALUES($1,$2,$3,$4,$5,$6)',
         [crypto.randomUUID(), c, f.name || '未命名文件',
          f.type || 'application/octet-stream', f.size, data]);
       return json(res, 200, { code: c, url: origin + '/f/' + c });
@@ -139,7 +139,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/files' && req.method === 'GET') {
       await ensure();
       const r = await db().query(
-        'SELECT code,name,size,downloads FROM files ORDER BY created_at DESC');
+        'SELECT code,name,size,downloads FROM file_share_files ORDER BY created_at DESC');
       const files = r.rows.map((x) => ({
         code: x.code, name: x.name, size: Number(x.size),
         downloads: x.downloads, url: origin + '/f/' + x.code,
@@ -152,17 +152,17 @@ const server = http.createServer(async (req, res) => {
     let m = url.pathname.match(/^\/api\/files\/([a-z0-9]+)$/);
     if (m && req.method === 'DELETE') {
       await ensure();
-      await db().query('DELETE FROM files WHERE code=$1', [m[1]]);
+      await db().query('DELETE FROM file_share_files WHERE code=$1', [m[1]]);
       return json(res, 200, { ok: true });
     }
     m = url.pathname.match(/^\/f\/([a-z0-9]+)$/);
     if (m && req.method === 'GET') {
       await ensure();
-      const r = await db().query('SELECT name,mime,data FROM files WHERE code=$1', [m[1]]);
+      const r = await db().query('SELECT name,mime,data FROM file_share_files WHERE code=$1', [m[1]]);
       if (!r.rows.length) return html(res, 404,
         '<!doctype html><meta charset=utf-8><title>文件不存在</title>' +
         '<p style=font-family:system-ui;padding:40px>这个链接不存在，或者文件已经被删除了。</p>');
-      await db().query('UPDATE files SET downloads=downloads+1 WHERE code=$1', [m[1]]);
+      await db().query('UPDATE file_share_files SET downloads=downloads+1 WHERE code=$1', [m[1]]);
       const f = r.rows[0];
       res.writeHead(200, {
         'content-type': f.mime,
